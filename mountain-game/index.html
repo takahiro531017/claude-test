@@ -86,7 +86,7 @@ let state = 'title', paused = false;
 let p, huts, items, rocks, rockWarns, animals, avalanche, wx, ev, msgs, parts, flakes, cam, shake, time, flash, cause, best = 0;
 
 function start() {
-  p = { x: W / 2, y: 0, stamina: 100, hp: 100, warmth: 100, bells: 2, exh: false, slip: 0, inv: 0, inHut: false, face: 1, hurt: 0 };
+  p = { x: W / 2, y: 0, stamina: 100, hp: 100, warmth: 100, bells: 2, exh: false, slip: 0, car: 0, sword: 0, swing: 0, swingAnim: 0, inv: 0, inHut: false, face: 1, hurt: 0 };
   huts = []; items = []; rocks = []; rockWarns = []; animals = []; msgs = []; parts = [];
   avalanche = null; cam = 0; shake = 0; time = 0; flash = 0; cause = '';
   wx = { target: 'clear', rain: 0, snow: 0, timer: 10 };
@@ -100,13 +100,13 @@ function start() {
 function say(text, color = '#ffd54a', t = 3) { msgs.push({ text, color, t }); if (msgs.length > 3) msgs.shift(); }
 
 function damage(n, why) {
-  if (p.inv > 0 || state !== 'play') return;
+  if (p.inv > 0 || p.car > 0 || state !== 'play') return;
   p.hp -= n; p.inv = 0.6; p.hurt = 0.3; shake = 0.35; cause = why; sfx.hit();
   for (let i = 0; i < 8; i++) parts.push({ x: p.x, y: p.y + 10, vx: rnd(-80, 80), vy: rnd(0, 120), t: .5, c: '#e33' });
   if (p.hp <= 0) { p.hp = 0; state = 'over'; sfx.lose(); }
 }
 function slipDown(dist, why, dmg) {
-  if (p.slip > 0) return;
+  if (p.slip > 0 || p.car > 0) return;
   p.slip = Math.min(dist, p.y); sfx.slip();
   if (dmg) damage(dmg, why); else cause = why;
   say('滑落！', '#ff7043', 2);
@@ -139,6 +139,8 @@ function chooseWeather() {
 function update(dt) {
   time += dt;
   const a = alt();
+  p.car = Math.max(0, p.car - dt); p.sword = Math.max(0, p.sword - dt); p.swing -= dt; p.swingAnim = Math.max(0, p.swingAnim - dt);
+  if (p.car > 0) p.exh = false;
   p.inv = Math.max(0, p.inv - dt); p.hurt = Math.max(0, p.hurt - dt); shake = Math.max(0, shake - dt); flash = Math.max(0, flash - dt);
 
   // hut?
@@ -157,29 +159,31 @@ function update(dt) {
   const U = down('ArrowUp', 'w', 'W'), D = down('ArrowDown', 's', 'S');
   const vx = (R ? 1 : 0) - (L ? 1 : 0);
   if (vx) p.face = vx;
-  const spd = 1 - (exposed ? .15 * rainI + .25 * snowI : 0);
+  const spd = 1 - (exposed ? .1 * rainI + .15 * snowI : 0);
   if (p.slip > 0) {
     const d = Math.min(520 * dt, p.slip); p.y -= d; p.slip -= d;
     if (p.y < 0) { p.y = 0; p.slip = 0; }
   } else {
-    if (U && !p.exh) {
-      p.y += 70 * spd * dt; p.stamina -= (8 + a / 600) * dt;
+    if (p.car > 0) {
+      p.y += 230 * dt; p.stamina = Math.min(100, p.stamina + 10 * dt);
+    } else if (U && !p.exh) {
+      p.y += 70 * spd * dt; p.stamina -= (7 + a / 900) * dt;
       // slippery weather
-      const slipP = exposed ? .09 * rainI + .06 * snowI : 0;
-      if (Math.random() < slipP * dt) slipDown(rnd(110, 260), '雨雪で足を滑らせて滑落', 8);
+      const slipP = exposed ? .06 * rainI + .04 * snowI : 0;
+      if (Math.random() < slipP * dt) slipDown(rnd(60, 140), '雨雪で足を滑らせて滑落', 6);
     }
     if (D) { p.y = Math.max(0, p.y - 90 * dt); }
     if (vx) { p.x += vx * 90 * spd * dt; if (!p.inHut) p.stamina -= 2 * dt; }
     p.x = clamp(p.x, 22, W - 22);
-    if (!(U && !p.exh)) {
+    if (!(U && !p.exh) && p.car <= 0) {
       let rec = (vx || D) ? 4 : 13;
       if (exposed) rec *= 1 - .4 * rainI - .3 * snowI;
       if (p.inHut) rec = 32;
       p.stamina += rec * dt;
     }
   }
-  if (p.stamina <= 0 && !p.exh) { p.stamina = 0; p.exh = true; say('力尽きた！', '#ff7043', 2.5); slipDown(rnd(120, 220), '体力が尽きて滑落', 6); }
-  if (p.exh && p.stamina > 30) p.exh = false;
+  if (p.stamina <= 0 && !p.exh) { p.stamina = 0; p.exh = true; say('力尽きた！', '#ff7043', 2.5); slipDown(rnd(40, 90), '体力が尽きて滑落', 4); }
+  if (p.exh && p.stamina > 55) p.exh = false;
   p.stamina = clamp(p.stamina, 0, 100);
 
   // warmth
@@ -201,7 +205,7 @@ function update(dt) {
   }
   while (ev.nextItem < topY) {
     const r = Math.random();
-    const t = r < .35 ? 'food' : r < .55 ? 'bell' : r < .75 ? 'med' : 'tea';
+    const t = r < .26 ? 'food' : r < .38 ? 'bell' : r < .52 ? 'med' : r < .66 ? 'tea' : r < .78 ? 'car' : r < .90 ? 'sword' : 'bath';
     items.push({ t, x: rnd(30, W - 30), y: ev.nextItem }); ev.nextItem += rnd(110, 230);
   }
   items = items.filter(i => {
@@ -210,6 +214,9 @@ function update(dt) {
       if (i.t === 'food') { p.stamina = Math.min(100, p.stamina + 45); say('🍙 スタミナ回復', '#aef'); }
       if (i.t === 'bell') { p.bells = Math.min(5, p.bells + 1); say('🔔 ベルを入手', '#aef'); }
       if (i.t === 'med') { p.hp = Math.min(100, p.hp + 30); say('🩹 体力回復', '#aef'); }
+      if (i.t === 'car') { p.car = 8; p.slip = 0; say('🚗 車をゲット！8秒間 無敵で自動走行', '#ffd54a', 3); }
+      if (i.t === 'sword') { p.sword = 25; say('⚔ 剣をゲット！25秒間 近づく敵と落石を斬る', '#ffd54a', 3); }
+      if (i.t === 'bath') { p.warmth = 100; p.stamina = 100; p.hp = Math.min(100, p.hp + 30); say('🛁 お風呂をゲット！体温・スタミナ全快、体力+30', '#ffd54a', 3.5); for (let k = 0; k < 14; k++) parts.push({ x: p.x + rnd(-12, 12), y: p.y + 10, vx: rnd(-15, 15), vy: rnd(40, 90), t: 1, c: '#e8f4ff' }); }
       if (i.t === 'tea') { p.warmth = Math.min(100, p.warmth + 45); say('☕ 体が温まった', '#aef'); }
       return false;
     }
@@ -261,10 +268,22 @@ function update(dt) {
     ev.animal = rnd(18, 30);
     const type = Math.random() < .5 ? 'bear' : 'lion';
     const fromLeft = Math.random() < .5;
-    animals.push({ type, x: fromLeft ? -20 : W + 20, y: p.y + rnd(-60, 160), state: 'chase', life: 24, cd: 1 });
+    animals.push({ type, x: fromLeft ? -20 : W + 20, y: p.y + rnd(-60, 160), state: 'chase', life: 24, cd: 1, hp: type === 'bear' ? 3 : 2 });
     say(type === 'bear' ? '⚠ クマが出没！' : '⚠ ライオンが出没！ベルで追い払え(Space)', '#ff7043', 3.5); sfx.warn();
   }
+  if (p.sword > 0 && p.swing <= 0) {
+    const tgtA = animals.filter(an => Math.hypot(an.x - p.x, an.y - p.y) < 75);
+    const tgtR = rocks.filter(r => Math.hypot(r.x - p.x, r.y - (p.y + 12)) < 62);
+    if (tgtA.length || tgtR.length) {
+      p.swing = .4; p.swingAnim = .18; sfx.hit();
+      tgtA.forEach(an => { an.hp--; an.x += (an.x < p.x ? -1 : 1) * 25; if (an.hp <= 0) { an.dead = true; say(an.type === 'bear' ? '⚔ クマを倒した！' : '⚔ ライオンを倒した！', '#ffd54a', 2); } });
+      tgtR.forEach(r => { r.dead = true; for (let k = 0; k < 6; k++) parts.push({ x: r.x, y: r.y, vx: rnd(-70, 70), vy: rnd(20, 90), t: .4, c: '#bbb' }); });
+    }
+  }
+  rocks = rocks.filter(r => !r.dead);
+  if (p.car > 0) animals.forEach(an => { if (Math.hypot(an.x - p.x, an.y - p.y) < 45) an.dead = true; });
   animals = animals.filter(an => {
+    if (an.dead) return false;
     an.life -= dt; an.cd -= dt;
     const dx = p.x - an.x, dy = p.y - an.y, d = Math.hypot(dx, dy) || 1;
     const sp = an.type === 'bear' ? 58 : 118;
@@ -382,6 +401,11 @@ function emoji(ch, x, y, size) { g.font = size + 'px serif'; g.textAlign = 'cent
 
 function drawPlayer() {
   const x = p.x, y = sy(p.y);
+  if (p.car > 0) {
+    g.save(); g.translate(x, y);
+    g.fillStyle = `rgba(255,${120 + Math.random() * 100 | 0},0,.8)`; g.beginPath(); g.moveTo(-10, 4); g.lineTo(0, 30 + Math.random() * 14); g.lineTo(10, 4); g.fill();
+    g.restore(); emoji('🚗', x, y - 14, 46); return;
+  }
   if (p.inv > 0 && Math.floor(time * 20) % 2) return;
   g.save(); g.translate(x, y);
   if (p.slip > 0) g.rotate(Math.sin(time * 30) * .3);
@@ -394,11 +418,15 @@ function drawPlayer() {
   g.strokeStyle = '#e53935'; g.lineWidth = 3;
   g.beginPath(); g.moveTo(-8, -20); g.lineTo(-12, -32 + sw); g.moveTo(8, -20); g.lineTo(12, -32 - sw); g.stroke();
   g.restore();
+  if (p.sword > 0) {
+    if (p.swingAnim > 0) { g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 4; g.beginPath(); g.arc(x, y - 22, 46, 0, Math.PI * 2 * (1 - p.swingAnim / .18)); g.stroke(); }
+    emoji('⚔️', x + 16 * p.face, y - 22, 20);
+  }
 }
 
 function drawWorld() {
   huts.forEach(drawHut);
-  items.forEach(i => emoji({ food: '🍙', bell: '🔔', med: '🩹', tea: '☕' }[i.t], i.x, sy(i.y) - 8, 22));
+  items.forEach(i => emoji({ food: '🍙', bell: '🔔', med: '🩹', tea: '☕', car: '🚗', sword: '⚔️', bath: '🛁' }[i.t], i.x, sy(i.y) - 8, 22));
   // avalanche zone
   if (avalanche) {
     const a = avalanche, w = a.x1 - a.x0;
@@ -477,6 +505,9 @@ function drawHUD() {
   const prog = clamp(p.y / GOAL_Y, 0, 1);
   g.fillStyle = '#ffd54a'; g.fillRect(W - 19, 250 - 198 * prog, 6, 198 * prog);
   g.fillStyle = '#fff'; g.beginPath(); g.arc(W - 16, 250 - 198 * prog, 6, 0, 7); g.fill();
+  g.textAlign = 'left'; g.font = 'bold 12px sans-serif'; g.fillStyle = '#ffd54a';
+  if (p.car > 0) g.fillText(`🚗 ${p.car.toFixed(1)}s`, 12, 94);
+  if (p.sword > 0) g.fillText(`⚔ ${Math.ceil(p.sword)}s`, p.car > 0 ? 80 : 12, 94);
   if (p.inHut) { g.fillStyle = 'rgba(255,190,80,.95)'; g.textAlign = 'center'; g.font = 'bold 13px sans-serif'; g.fillText('山小屋で休憩中 — 安全', W / 2, H - 20); }
   // messages
   msgs.forEach((m, i) => {
@@ -515,7 +546,7 @@ function renderTitle() {
     '←→ 移動　↑ 登る　↓ 降りる　Space ベル　P 一時停止　M 消音',
     '!落石・雪崩・大雨・大雪・滑落・クマ・ライオンに注意',
     '山小屋の中は安全。体力・スタミナ・体温を管理しよう',
-    'アイテム: 🍙スタミナ 🩹体力 ☕体温 🔔ベル',
+    'アイテム: 🍙スタミナ 🩹体力 ☕体温 🔔ベル 🚗車 ⚔剣 🛁お風呂',
     '雪崩は赤いゾーンの外へ。猛獣はベルで追い払える',
   ]);
 }
@@ -528,7 +559,7 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__game = { get state() { return state; }, start };
+window.__game = { get state() { return state; }, start, get p() { return p; }, get wx() { return wx; } };
 })();
 </script>
 </body>
