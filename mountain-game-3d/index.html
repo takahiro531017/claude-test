@@ -1,0 +1,792 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>登山ゲーム 3D</title>
+<meta name="claude:search" content="3Dの登山アクションゲーム。斜面を三人称視点で登り、落石、雪崩、大雨、大雪、滑落、クマやライオンを避けて標高3000mの山頂を目指す。山小屋で休み、食料や車、剣、お風呂などのアイテムを集める。Three.jsで描く立体的な山肌と天候表現。">
+<style>
+  :root{--bg:#0e131a;--fg:#f1f4f8;--panel:rgba(10,16,24,.62);--accent:#ffd54a;--hp:#e5484d;--st:#8bc34a;--wm:#4da3ff;color-scheme:dark}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,"Hiragino Sans","Noto Sans JP",sans-serif;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+  #view,#view canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+  #fx,#cold{position:fixed;inset:0;pointer-events:none;opacity:0}
+  #fx{background:radial-gradient(ellipse at center,rgba(200,0,0,0) 40%,rgba(200,0,0,.75) 100%)}
+  #cold{background:radial-gradient(ellipse at center,rgba(120,180,255,0) 35%,rgba(120,180,255,.6) 100%)}
+  #hud{position:fixed;inset:0;pointer-events:none;padding:max(12px,env(safe-area-inset-top)) 16px 12px}
+  #bars{display:grid;gap:5px;width:min(220px,46vw)}
+  .bar{position:relative;height:16px;background:var(--panel);border-radius:3px;overflow:hidden}
+  .bar i{position:absolute;inset:0 auto 0 0;width:100%;transition:width .1s}
+  .bar span{position:absolute;left:6px;top:0;font-size:11px;line-height:16px;z-index:1;text-shadow:0 0 3px #000}
+  #b-hp{background:var(--hp)}#b-st{background:var(--st)}#b-wm{background:var(--wm)}
+  #stats{position:absolute;top:max(12px,env(safe-area-inset-top));right:44px;text-align:right;text-shadow:0 0 6px #000}
+  #alt{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+  #clock{font-size:12px;opacity:.85;font-variant-numeric:tabular-nums}
+  #side{position:absolute;right:18px;top:60px;bottom:90px;width:8px;background:var(--panel);border-radius:4px}
+  #side i{position:absolute;left:0;right:0;bottom:0;height:0;background:var(--accent);border-radius:4px}
+  #chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;width:min(260px,60vw)}
+  #chips span{background:var(--panel);padding:2px 8px;border-radius:10px;font-size:12px}
+  #chips span:empty{display:none}
+  #msgs{position:absolute;left:0;right:0;top:20%;display:grid;gap:6px;justify-items:center;padding:0 16px;text-align:center}
+  #msgs div{font-weight:700;font-size:clamp(14px,3.6vw,19px);text-shadow:0 0 5px #000,0 0 3px #000}
+  #hutnote{position:absolute;bottom:96px;left:0;right:0;text-align:center;color:#ffbe50;font-weight:700;text-shadow:0 0 5px #000;display:none}
+  #overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(6,10,16,.68);padding:16px}
+  #overlay[hidden]{display:none}
+  .card{max-width:520px;width:100%;text-align:center}
+  .card h1{margin:0 0 14px;font-size:clamp(28px,7vw,42px);text-wrap:balance}
+  .card p{margin:6px 0;color:#d5dbe3;font-size:15px;line-height:1.55}
+  .card p.hot{color:var(--accent)}
+  .card button{margin-top:18px;padding:12px 30px;font-size:18px;font-weight:700;border:0;border-radius:6px;background:var(--accent);color:#2a2000;cursor:pointer;pointer-events:auto}
+  .card button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+  #pad{position:fixed;left:0;right:0;bottom:max(10px,env(safe-area-inset-bottom));display:none;justify-content:space-between;padding:0 16px;pointer-events:none}
+  #pad div{display:flex;gap:8px;pointer-events:auto}
+  #pad button{width:58px;height:58px;font-size:24px;border-radius:12px;border:0;background:rgba(43,55,69,.8);color:#fff;touch-action:none}
+  @media (pointer:coarse){#pad{display:flex}}
+</style>
+</head>
+<body>
+<div id="view"></div>
+<div id="fx"></div><div id="cold"></div>
+<div id="hud">
+  <div id="bars">
+    <div class="bar"><span>体力</span><i id="b-hp"></i></div>
+    <div class="bar"><span id="t-st">スタミナ</span><i id="b-st"></i></div>
+    <div class="bar"><span>体温</span><i id="b-wm"></i></div>
+  </div>
+  <div id="chips"><span id="c-wx"></span><span id="c-bell"></span><span id="c-car"></span><span id="c-sword"></span></div>
+  <div id="stats"><div id="alt">0 m</div><div id="clock">0:00</div></div>
+  <div id="side"><i id="prog"></i></div>
+  <div id="msgs"><div></div><div></div><div></div></div>
+  <div id="hutnote">山小屋で休憩中 — 安全</div>
+</div>
+<div id="overlay"><div class="card" id="card"></div></div>
+<div id="pad">
+  <div><button data-k="ArrowLeft" aria-label="左">◀</button><button data-k="ArrowDown" aria-label="降りる">▼</button><button data-k="ArrowRight" aria-label="右">▶</button></div>
+  <div><button data-k=" " aria-label="ベル">🔔</button><button data-k="ArrowUp" aria-label="登る">▲</button></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(() => {
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.getElementById('view').appendChild(renderer.domElement);
+const cv = renderer.domElement;
+const W = 480, H = 720, PY = H * 0.65;
+const GOAL = 3000, PXM = 4, GOAL_Y = GOAL * PXM;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const rnd = (a, b) => a + Math.random() * (b - a);
+const hash = n => { n = Math.sin(n * 127.1) * 43758.5453; return n - Math.floor(n); };
+
+// ---------- input ----------
+const keys = {};
+let bellPressed = false;
+addEventListener('keydown', e => {
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
+  if (!keys[e.key]) onPress(e.key);
+  keys[e.key] = true;
+});
+addEventListener('keyup', e => keys[e.key] = false);
+document.querySelectorAll('#pad button').forEach(b => {
+  const k = b.dataset.k;
+  b.addEventListener('pointerdown', e => { e.preventDefault(); if (!keys[k]) onPress(k); keys[k] = true; });
+  ['pointerup','pointerleave','pointercancel'].forEach(ev => b.addEventListener(ev, () => keys[k] = false));
+});
+cv.addEventListener('pointerdown', () => { if (state !== 'play') start(); });
+const down = (...ks) => ks.some(k => keys[k]);
+function onPress(k) {
+  initAudio();
+  if (state !== 'play') { if (k === ' ' || k === 'Enter') start(); return; }
+  if (k === ' ') ringBell();
+  if (k === 'm' || k === 'M') muted = !muted;
+  if (k === 'p' || k === 'P') paused = !paused;
+}
+
+// ---------- audio ----------
+let actx = null, muted = false;
+function initAudio() { if (!actx) try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+function tone(f, d, type = 'square', vol = 0.06, slide = 0) {
+  if (!actx || muted) return;
+  const o = actx.createOscillator(), gn = actx.createGain();
+  o.type = type; o.frequency.value = f;
+  if (slide) o.frequency.linearRampToValueAtTime(f + slide, actx.currentTime + d);
+  gn.gain.value = vol; gn.gain.linearRampToValueAtTime(0, actx.currentTime + d);
+  o.connect(gn); gn.connect(actx.destination); o.start(); o.stop(actx.currentTime + d);
+}
+const sfx = {
+  hit: () => tone(120, .25, 'sawtooth', .1, -60),
+  warn: () => { tone(660, .12); setTimeout(() => tone(660, .12), 180); },
+  item: () => { tone(660, .08, 'triangle'); setTimeout(() => tone(990, .12, 'triangle'), 80); },
+  bell: () => { tone(1320, .6, 'sine', .1); tone(1760, .5, 'sine', .05); },
+  slip: () => tone(500, .5, 'sawtooth', .07, -420),
+  win: () => [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => tone(f, .25, 'triangle', .1), i * 150)),
+  lose: () => [300, 250, 200, 140].forEach((f, i) => setTimeout(() => tone(f, .3, 'sawtooth', .08), i * 200)),
+};
+
+// ---------- game state ----------
+let state = 'title', paused = false;
+let p, huts, items, rocks, rockWarns, animals, avalanche, wx, ev, msgs, parts, flakes, cam, shake, time, flash, cause, best = 0;
+
+function start() {
+  p = { x: W / 2, y: 0, stamina: 100, hp: 100, warmth: 100, bells: 2, exh: false, slip: 0, car: 0, sword: 0, swing: 0, swingAnim: 0, inv: 0, inHut: false, face: 1, hurt: 0 };
+  huts = []; items = []; rocks = []; rockWarns = []; animals = []; msgs = []; parts = [];
+  avalanche = null; cam = 0; shake = 0; time = 0; flash = 0; cause = '';
+  wx = { target: 'clear', rain: 0, snow: 0, timer: 10 };
+  ev = { rock: 3, aval: 22, animal: 14, nextHut: 450, nextItem: 120 };
+  flakes = Array.from({ length: 160 }, () => ({ x: rnd(0, W), y: rnd(0, H), s: rnd(.5, 1) }));
+  // starting hut
+  huts.push({ x: 80, y: 0 });
+  state = 'play'; paused = false;
+  say('3000m の頂を目指せ！ ↑で登る', '#fff');
+}
+function say(text, color = '#ffd54a', t = 3) { msgs.push({ text, color, t }); if (msgs.length > 3) msgs.shift(); }
+
+function damage(n, why) {
+  if (p.inv > 0 || p.car > 0 || state !== 'play') return;
+  p.hp -= n; p.inv = 0.6; p.hurt = 0.3; shake = 0.35; cause = why; sfx.hit();
+  for (let i = 0; i < 8; i++) parts.push({ x: p.x, y: p.y + 10, vx: rnd(-80, 80), vy: rnd(0, 120), t: .5, c: '#e33' });
+  if (p.hp <= 0) { p.hp = 0; state = 'over'; sfx.lose(); }
+}
+function slipDown(dist, why, dmg) {
+  if (p.slip > 0 || p.car > 0) return;
+  p.slip = Math.min(dist, p.y); sfx.slip();
+  if (dmg) damage(dmg, why); else cause = why;
+  say('滑落！', '#ff7043', 2);
+}
+function ringBell() {
+  if (p.bells <= 0) { say('ベルがない…', '#bbb', 1.5); return; }
+  p.bells--; sfx.bell(); parts.push({ ring: true, x: p.x, y: p.y, t: .6 });
+  let scared = 0;
+  animals.forEach(a => { if (Math.hypot(a.x - p.x, a.y - p.y) < 280) { a.state = 'flee'; scared++; } });
+  say(scared ? '🔔 動物が逃げていく！' : '🔔 ベルを鳴らした', '#9fd3ff', 2);
+}
+
+// ---------- update ----------
+const alt = () => p.y / PXM;
+function chooseWeather() {
+  const a = alt(), r = Math.random();
+  let t = 'clear';
+  if (a < 900) t = r < .35 ? 'rain' : 'clear';
+  else if (a < 2000) t = r < .25 ? 'rain' : r < .6 ? 'snow' : 'clear';
+  else t = r < .55 ? 'snow' : 'clear';
+  if (t !== wx.target) {
+    wx.target = t;
+    if (t === 'rain') say('☔ 大雨だ！足元が滑る', '#7ec8ff');
+    if (t === 'snow') say('❄ 大雪！視界不良・体温低下', '#dff');
+    if (t === 'clear') say('☀ 天候が回復してきた', '#ffe08a');
+  }
+  wx.timer = rnd(16, 30);
+}
+
+function update(dt) {
+  time += dt;
+  const a = alt();
+  p.car = Math.max(0, p.car - dt); p.sword = Math.max(0, p.sword - dt); p.swing -= dt; p.swingAnim = Math.max(0, p.swingAnim - dt);
+  if (p.car > 0) p.exh = false;
+  p.inv = Math.max(0, p.inv - dt); p.hurt = Math.max(0, p.hurt - dt); shake = Math.max(0, shake - dt); flash = Math.max(0, flash - dt);
+
+  // hut?
+  p.inHut = huts.some(h => Math.abs(p.x - h.x) < 46 && p.y >= h.y - 4 && p.y <= h.y + 58);
+
+  // weather
+  wx.timer -= dt; if (wx.timer <= 0) chooseWeather();
+  wx.rain = lerp(wx.rain, wx.target === 'rain' ? 1 : 0, dt * .5);
+  wx.snow = lerp(wx.snow, wx.target === 'snow' ? 1 : 0, dt * .5);
+  const rainI = wx.rain, snowI = wx.snow;
+  const exposed = !p.inHut;
+  if (rainI > .5 && Math.random() < dt * .08) flash = .15;
+
+  // movement
+  const L = down('ArrowLeft', 'a', 'A'), R = down('ArrowRight', 'd', 'D');
+  const U = down('ArrowUp', 'w', 'W'), D = down('ArrowDown', 's', 'S');
+  const vx = (R ? 1 : 0) - (L ? 1 : 0);
+  if (vx) p.face = vx;
+  const spd = 1 - (exposed ? .1 * rainI + .15 * snowI : 0);
+  if (p.slip > 0) {
+    const d = Math.min(520 * dt, p.slip); p.y -= d; p.slip -= d;
+    if (p.y < 0) { p.y = 0; p.slip = 0; }
+  } else {
+    if (p.car > 0) {
+      p.y += 230 * dt; p.stamina = Math.min(100, p.stamina + 10 * dt);
+    } else if (U && !p.exh) {
+      p.y += 70 * spd * dt; p.stamina -= (7 + a / 900) * dt;
+      // slippery weather
+      const slipP = exposed ? .06 * rainI + .04 * snowI : 0;
+      if (Math.random() < slipP * dt) slipDown(rnd(60, 140), '雨雪で足を滑らせて滑落', 6);
+    }
+    if (D) { p.y = Math.max(0, p.y - 90 * dt); }
+    if (vx) { p.x += vx * 90 * spd * dt; if (!p.inHut) p.stamina -= 2 * dt; }
+    p.x = clamp(p.x, 22, W - 22);
+    if (!(U && !p.exh) && p.car <= 0) {
+      let rec = (vx || D) ? 4 : 13;
+      if (exposed) rec *= 1 - .4 * rainI - .3 * snowI;
+      if (p.inHut) rec = 32;
+      p.stamina += rec * dt;
+    }
+  }
+  if (p.stamina <= 0 && !p.exh) { p.stamina = 0; p.exh = true; say('力尽きた！', '#ff7043', 2.5); slipDown(rnd(40, 90), '体力が尽きて滑落', 4); }
+  if (p.exh && p.stamina > 55) p.exh = false;
+  p.stamina = clamp(p.stamina, 0, 100);
+
+  // warmth
+  let wr = 0;
+  if (exposed) wr -= 5.5 * snowI + 2.5 * rainI + (a > 2000 ? 1 : 0);
+  if (rainI < .3 && snowI < .3 && a < 2000) wr += 1.2;
+  if (p.inHut) wr = 22;
+  p.warmth = clamp(p.warmth + wr * dt, 0, 100);
+  if (p.warmth <= 0) {
+    p.hp -= 4 * dt; cause = '低体温症で力尽きた';
+    if (p.hp <= 0) { p.hp = 0; state = 'over'; sfx.lose(); }
+  }
+  if (p.warmth < 25 && Math.random() < dt * .4) p.stamina = Math.max(0, p.stamina - 1.5);
+
+  // hut spawn / items spawn
+  const topY = p.y + PY + 120;
+  while (ev.nextHut < topY && ev.nextHut < GOAL_Y - 120) {
+    huts.push({ x: rnd(70, W - 70), y: ev.nextHut }); ev.nextHut += rnd(520, 820);
+  }
+  while (ev.nextItem < topY) {
+    const r = Math.random();
+    const t = r < .26 ? 'food' : r < .38 ? 'bell' : r < .52 ? 'med' : r < .66 ? 'tea' : r < .78 ? 'car' : r < .90 ? 'sword' : 'bath';
+    items.push({ t, x: rnd(30, W - 30), y: ev.nextItem }); ev.nextItem += rnd(110, 230);
+  }
+  items = items.filter(i => {
+    if (Math.hypot(i.x - p.x, i.y + 8 - p.y) < 24) {
+      sfx.item();
+      if (i.t === 'food') { p.stamina = Math.min(100, p.stamina + 45); say('🍙 スタミナ回復', '#aef'); }
+      if (i.t === 'bell') { p.bells = Math.min(5, p.bells + 1); say('🔔 ベルを入手', '#aef'); }
+      if (i.t === 'med') { p.hp = Math.min(100, p.hp + 30); say('🩹 体力回復', '#aef'); }
+      if (i.t === 'car') { p.car = 8; p.slip = 0; say('🚗 車をゲット！8秒間 無敵で自動走行', '#ffd54a', 3); }
+      if (i.t === 'sword') { p.sword = 25; say('⚔ 剣をゲット！25秒間 近づく敵と落石を斬る', '#ffd54a', 3); }
+      if (i.t === 'bath') { p.warmth = 100; p.stamina = 100; p.hp = Math.min(100, p.hp + 30); say('🛁 お風呂をゲット！体温・スタミナ全快、体力+30', '#ffd54a', 3.5); for (let k = 0; k < 14; k++) parts.push({ x: p.x + rnd(-12, 12), y: p.y + 10, vx: rnd(-15, 15), vy: rnd(40, 90), t: 1, c: '#e8f4ff' }); }
+      if (i.t === 'tea') { p.warmth = Math.min(100, p.warmth + 45); say('☕ 体が温まった', '#aef'); }
+      return false;
+    }
+    return i.y > p.y - H;
+  });
+  huts = huts.filter(h => h.y > p.y - H - 200);
+
+  // ---- rockfall ----
+  const rockRate = Math.max(.55, 2.8 - a / 1300) * (1 - .3 * rainI);
+  ev.rock -= dt;
+  if (ev.rock <= 0 && a > 40) {
+    ev.rock = rnd(rockRate * .6, rockRate * 1.4);
+    const rx = Math.random() < .5 ? clamp(p.x + rnd(-70, 70), 20, W - 20) : rnd(20, W - 20);
+    rockWarns.push({ x: rx, t: .9, r: rnd(8, 17) });
+  }
+  rockWarns = rockWarns.filter(w => {
+    w.t -= dt;
+    if (w.t <= 0) { rocks.push({ x: w.x, y: p.y + PY + 20, vy: rnd(260, 420), r: w.r }); return false; }
+    return true;
+  });
+  const botY = p.y - (H - PY) - 40;
+  rocks = rocks.filter(r => {
+    r.y -= r.vy * dt;
+    const h = huts.find(h => Math.abs(r.x - h.x) < 52 && r.y < h.y + 66 && r.y > h.y - 4);
+    if (h) { for (let i = 0; i < 5; i++) parts.push({ x: r.x, y: r.y, vx: rnd(-60, 60), vy: rnd(20, 90), t: .4, c: '#998' }); return false; }
+    if (!p.inHut && Math.hypot(r.x - p.x, r.y - (p.y + 12)) < r.r + 9) { damage(Math.round(8 + r.r), '落石に直撃された'); return false; }
+    return r.y > botY;
+  });
+
+  // ---- avalanche ----
+  ev.aval -= dt;
+  if (!avalanche && ev.aval <= 0 && a > 300) {
+    const left = Math.random() < .5;
+    avalanche = { x0: left ? 0 : 170, x1: left ? 310 : W, t: 0, hit: false };
+    say('⚠ 雪崩が来る！赤いゾーンから離れろ！', '#ff5252', 3.2); sfx.warn();
+  }
+  if (avalanche) {
+    avalanche.t += dt;
+    if (!avalanche.hit && avalanche.t > 4.65) {
+      avalanche.hit = true;
+      if (!p.inHut && p.x > avalanche.x0 && p.x < avalanche.x1) { damage(45, '雪崩に飲まれた'); p.inv = 0; slipDown(300, '雪崩に飲まれた', 0); shake = .8; }
+    }
+    if (avalanche.t > 5.4) { avalanche = null; ev.aval = rnd(26, 42) - Math.min(10, a / 400); }
+  }
+
+  // ---- animals ----
+  ev.animal -= dt;
+  if (ev.animal <= 0 && animals.length < 2 && a > 100) {
+    ev.animal = rnd(18, 30);
+    const type = Math.random() < .5 ? 'bear' : 'lion';
+    const fromLeft = Math.random() < .5;
+    animals.push({ type, x: fromLeft ? -20 : W + 20, y: p.y + rnd(-60, 160), state: 'chase', life: 24, cd: 1, hp: type === 'bear' ? 3 : 2 });
+    say(type === 'bear' ? '⚠ クマが出没！' : '⚠ ライオンが出没！ベルで追い払え(Space)', '#ff7043', 3.5); sfx.warn();
+  }
+  if (p.sword > 0 && p.swing <= 0) {
+    const tgtA = animals.filter(an => Math.hypot(an.x - p.x, an.y - p.y) < 75);
+    const tgtR = rocks.filter(r => Math.hypot(r.x - p.x, r.y - (p.y + 12)) < 62);
+    if (tgtA.length || tgtR.length) {
+      p.swing = .4; p.swingAnim = .18; sfx.hit();
+      tgtA.forEach(an => { an.hp--; an.x += (an.x < p.x ? -1 : 1) * 25; if (an.hp <= 0) { an.dead = true; say(an.type === 'bear' ? '⚔ クマを倒した！' : '⚔ ライオンを倒した！', '#ffd54a', 2); } });
+      tgtR.forEach(r => { r.dead = true; for (let k = 0; k < 6; k++) parts.push({ x: r.x, y: r.y, vx: rnd(-70, 70), vy: rnd(20, 90), t: .4, c: '#bbb' }); });
+    }
+  }
+  rocks = rocks.filter(r => !r.dead);
+  if (p.car > 0) animals.forEach(an => { if (Math.hypot(an.x - p.x, an.y - p.y) < 45) an.dead = true; });
+  animals = animals.filter(an => {
+    if (an.dead) return false;
+    an.life -= dt; an.cd -= dt;
+    const dx = p.x - an.x, dy = p.y - an.y, d = Math.hypot(dx, dy) || 1;
+    const sp = an.type === 'bear' ? 58 : 118;
+    if (an.state === 'flee' || p.inHut || an.life <= 0) {
+      const away = an.x < W / 2 ? -1 : 1;
+      an.x += away * sp * 1.2 * dt; if (p.inHut && an.state !== 'flee') an.life -= dt * 2;
+      return an.x > -50 && an.x < W + 50;
+    }
+    if (d > 20) { an.x += dx / d * sp * dt; an.y += dy / d * sp * dt; }
+    else if (an.cd <= 0) {
+      an.cd = 1.3;
+      damage(an.type === 'bear' ? 22 : 16, an.type === 'bear' ? 'クマに襲われた' : 'ライオンに襲われた');
+      an.x -= dx / d * 40; an.y -= dy / d * 40; // recoil
+    }
+    return true;
+  });
+
+  // camera / particles
+  cam = lerp(cam, p.y, Math.min(1, dt * 6));
+  parts = parts.filter(q => { q.t -= dt; if (!q.ring) { q.x += q.vx * dt; q.y += q.vy * dt; q.vy -= 200 * dt; } return q.t > 0; });
+  msgs.forEach(m => m.t -= dt); msgs = msgs.filter(m => m.t > 0);
+  flakes.forEach(f => {
+    const fall = (rainI > snowI ? 520 : 70) * f.s;
+    f.y += fall * dt; f.x += (rainI > snowI ? -60 : Math.sin(time + f.s * 9) * 25) * dt;
+    if (f.y > H) { f.y = -5; f.x = rnd(0, W); }
+    if (f.x < 0) f.x += W;
+  });
+
+  if (state === 'play' && p.y >= GOAL_Y) { state = 'win'; best = Math.max(best, Math.round(p.hp)); sfx.win(); }
+}
+
+
+// ================= 3D 描画 =================
+const $ = id => document.getElementById(id);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, 1, .1, 420);
+function resize() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+const U_ = 20, SLOPE = .7, TILT = Math.atan(SLOPE), GOAL_D = GOAL_Y / U_;
+const wx3 = px => (px - W / 2) / U_, wz3 = py => -py / U_;
+const smooth = (v, a, b) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+function hgt(x, z) {
+  const d = clamp(-z, 0, GOAL_D);
+  const n = Math.sin(x * .35 + z * .21) * .9 + Math.sin(x * .13 - z * .37 + 1.3) * 1.3 + Math.sin(x * .8 + z * .55) * .3 + Math.sin(z * .09 + x * .05) * 2.2;
+  const w = Math.max(0, Math.abs(x) - 12);
+  return d * SLOPE + n * (Math.abs(x) < 11 ? .5 : 1) + w * w * .45 + w * 1.2;
+}
+
+// ---- sky / lights / fog ----
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { top: { value: new THREE.Color() }, bot: { value: new THREE.Color() } },
+  vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+  fragmentShader: 'uniform vec3 top; uniform vec3 bot; varying vec3 vP; void main(){ float h = clamp(vP.y * 1.6 + .15, 0., 1.); gl_FragColor = vec4(mix(bot, top, pow(h, .7)), 1.); }',
+});
+const sky = new THREE.Mesh(new THREE.SphereGeometry(300, 24, 12), skyMat); sky.renderOrder = -1; sky.frustumCulled = false; scene.add(sky);
+scene.fog = new THREE.FogExp2(0xbdd9f3, .012);
+const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x4a4036, 1); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff1d6, 1.5);
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -34, right: 34, top: 34, bottom: -34, near: 1, far: 140 });
+sun.shadow.bias = -.0007; sun.shadow.normalBias = .35;
+scene.add(sun, sun.target);
+
+// ---- terrain ----
+const TW = 48, TL = 120;
+const tgeo = new THREE.PlaneGeometry(TW, TL, TW, TL); tgeo.rotateX(-Math.PI / 2);
+const tpos = tgeo.attributes.position, tcol = new Float32Array(tpos.count * 3);
+tgeo.setAttribute('color', new THREE.BufferAttribute(tcol, 3));
+const terrain = new THREE.Mesh(tgeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 }));
+terrain.receiveShadow = true; terrain.castShadow = true; terrain.frustumCulled = false; scene.add(terrain);
+const cGrass = new THREE.Color('#4f7d3a'), cRock = new THREE.Color('#7b6f62'), cDark = new THREE.Color('#3f3832'), cSnow = new THREE.Color('#f2f6fb'), tmpC = new THREE.Color();
+let terrainZ = null;
+function updateTerrain(cz) {
+  const oz = Math.round(cz) - 35;
+  if (oz === terrainZ) return; terrainZ = oz;
+  terrain.position.set(0, 0, oz);
+  for (let i = 0; i < tpos.count; i++) {
+    const x = tpos.getX(i), z = tpos.getZ(i) + oz;
+    tpos.setY(i, hgt(x, z));
+    const alt = clamp(-z, 0, GOAL_D) * 5, nz = hash(x * 12.9 + z * 78.2), ax = Math.abs(x);
+    tmpC.copy(cGrass).lerp(cRock, smooth(alt, 550, 1000));
+    const snow = smooth(alt, 1300, 1900) * (ax > 12 ? .55 : 1) * (.75 + .25 * nz);
+    tmpC.lerp(cSnow, snow);
+    if (ax > 12) tmpC.lerp(cDark, clamp((ax - 12) / 6, 0, .6) * (1 - snow * .8));
+    tmpC.multiplyScalar((.86 + .26 * nz) * (.93 + .07 * Math.sin(x * .9 + z * 1.3)));
+    tcol[i * 3] = tmpC.r; tcol[i * 3 + 1] = tmpC.g; tcol[i * 3 + 2] = tmpC.b;
+  }
+  tpos.needsUpdate = true; tgeo.attributes.color.needsUpdate = true; tgeo.computeVertexNormals();
+}
+
+// ---- helpers ----
+const M = (c, o = {}) => new THREE.MeshStandardMaterial(Object.assign({ color: c, roughness: .85, metalness: 0 }, o));
+const box = (w, h, d, c, o) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), M(c, o)); m.castShadow = true; return m; };
+const at = (o, x, y, z) => { o.position.set(x, y, z); return o; };
+const glowTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'); const gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+const glow = (color, s, op = .6) => { const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, transparent: true, opacity: op, depthWrite: false, blending: THREE.AdditiveBlending, fog: false })); sp.scale.set(s, s, 1); return sp; };
+const labelCache = {};
+function label(text, color = '#fff', bg = 'rgba(30,24,20,.85)') {
+  const k = text + color; if (labelCache[k]) return labelCache[k].clone();
+  const c = document.createElement('canvas'); c.width = 256; c.height = 96; const x = c.getContext('2d');
+  x.fillStyle = bg; x.fillRect(0, 0, 256, 96); x.strokeStyle = color; x.lineWidth = 6; x.strokeRect(5, 5, 246, 86);
+  x.fillStyle = color; x.font = 'bold 54px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(text, 128, 50);
+  const tex = new THREE.CanvasTexture(c);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(2.4, .9), new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }));
+  labelCache[k] = m; return m.clone();
+}
+
+// ---- climber ----
+function mkClimber() {
+  const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
+  const jacket = M('#d8332f'), skin = M('#f0c39a'), pant = M('#263238');
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(.56, .72, .34), jacket); at(torso, 0, 1.2, 0); torso.castShadow = true; body.add(torso);
+  body.add(at(box(.44, .56, .26, '#6d4c41'), 0, 1.22, .3));
+  body.add(at(box(.5, .16, .22, '#3e6f9e'), 0, 1.6, .3));
+  const head = new THREE.Mesh(new THREE.SphereGeometry(.17, 14, 10), skin); at(head, 0, 1.72, 0); head.castShadow = true; body.add(head);
+  const helm = new THREE.Mesh(new THREE.SphereGeometry(.2, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), M('#1565c0')); at(helm, 0, 1.75, 0); helm.castShadow = true; body.add(helm);
+  const mkLimb = (x, y, w, h, mat) => { const g = new THREE.Group(); at(g, x, y, 0); const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), mat); at(m, 0, -h / 2, 0); m.castShadow = true; g.add(m); body.add(g); return g; };
+  const legL = mkLimb(-.14, .84, .2, .84, pant), legR = mkLimb(.14, .84, .2, .84, pant);
+  const armL = mkLimb(-.37, 1.5, .15, .62, jacket), armR = mkLimb(.37, 1.5, .15, .62, jacket);
+  // sword in right hand
+  const sword = new THREE.Group();
+  sword.add(at(box(.07, 1.1, .03, '#dfe6ee', { metalness: .8, roughness: .25 }), 0, -.55 - .1, 0));
+  sword.add(at(box(.3, .05, .06, '#c9a227', { metalness: .6 }), 0, -.1, 0));
+  sword.add(at(box(.06, .22, .06, '#4b2e1a'), 0, .06, 0));
+  sword.rotation.x = Math.PI; sword.position.set(0, -.6, -.1); sword.visible = false; armR.add(sword);
+  return { root, body, torso, legL, legR, armL, armR, sword, jacket, ph: 0 };
+}
+const climber = mkClimber(); scene.add(climber.root);
+
+function mkCar() {
+  const g = new THREE.Group();
+  g.add(at(box(1.9, .55, 3.6, '#d32f2f', { metalness: .5, roughness: .35 }), 0, .65, 0));
+  g.add(at(box(1.6, .5, 1.8, '#263238', { metalness: .6, roughness: .2 }), 0, 1.15, .3));
+  g.add(at(box(1.5, .05, 1.7, '#b71c1c'), 0, 1.42, .3));
+  const wheels = [];
+  [[-1, -1.2], [1, -1.2], [-1, 1.2], [1, 1.2]].forEach(([sx, sz]) => {
+    const w = new THREE.Mesh(new THREE.CylinderGeometry(.42, .42, .32, 14), M('#111')); w.rotation.z = Math.PI / 2; at(w, sx * .98, .42, sz); w.castShadow = true; g.add(w); wheels.push(w);
+  });
+  [-.6, .6].forEach(x => g.add(at(box(.34, .2, .08, '#fff7b0', { emissive: new THREE.Color('#ffe98a'), emissiveIntensity: 1.5 }), x, .75, -1.82)));
+  const hl = glow(0xfff0a0, 3.2, .45); hl.position.set(0, .8, -2.4); g.add(hl);
+  g.visible = false; g.userData.wheels = wheels; return g;
+}
+const car = mkCar(); scene.add(car);
+
+// ---- huts ----
+function mkHut() {
+  const g = new THREE.Group();
+  g.add(at(box(5.6, 2.6, 4, '#6b6560'), 0, -1.15, -1.7));
+  g.add(at(box(5, .2, 3.6, '#8a6a47'), 0, .1, -1.7));
+  g.add(at(box(5, 2.7, .25, '#5c4129'), 0, 1.45, -3.5));
+  [-1, 1].forEach(s => g.add(at(box(.25, 2.7, 3.6, '#6b4c30'), s * 2.4, 1.45, -1.7)));
+  [-1, 1].forEach(s => {
+    const r = box(3.1, .2, 4.2, '#8e3b2b'); r.rotation.z = s * .55; at(r, s * 1.3, 3.2, -1.7); g.add(r);
+    const sn = box(3.2, .12, 4.3, '#f4f8fc'); sn.rotation.z = s * .55; at(sn, s * 1.3, 3.34, -1.7); g.add(sn);
+  });
+  g.add(at(box(2.2, .35, .5, '#7a5a38'), 0, .45, -3.1));
+  g.add(at(box(.9, .12, .12, '#3b2a1d'), 0, .22, -1.7));
+  const fire = new THREE.Mesh(new THREE.ConeGeometry(.28, .8, 7), new THREE.MeshBasicMaterial({ color: 0xff9a1a })); at(fire, 0, .62, -1.7); g.add(fire);
+  const core = new THREE.Mesh(new THREE.ConeGeometry(.14, .5, 6), new THREE.MeshBasicMaterial({ color: 0xffe27a })); at(core, 0, .5, -1.7); g.add(core);
+  const L = new THREE.PointLight(0xff9a3c, 2.2, 13); L.position.set(0, 1.3, -1.7); g.add(L);
+  const gl = glow(0xffa040, 4.5, .55); gl.position.set(0, 1.2, -1.7); g.add(gl);
+  const sign = label('山小屋', '#ffe9b0'); sign.position.set(0, 4.3, .2); sign.rotation.x = -.3; g.add(sign);
+  g.userData = { fire, core, light: L, gl };
+  return g;
+}
+
+// ---- items ----
+function mkItem(t) {
+  const g = new THREE.Group(), s = new THREE.Group(); g.add(s);
+  const col = { food: 0xffffff, bell: 0xffd54a, med: 0xff6666, tea: 0xffb070, car: 0xff5555, sword: 0xcfe6ff, bath: 0x7fd0ff }[t];
+  if (t === 'food') { const o = new THREE.Mesh(new THREE.CylinderGeometry(0, .42, .42, 3), M('#f6f6f0')); o.castShadow = true; s.add(o); s.add(at(box(.38, .16, .06, '#1b1b1b'), 0, -.12, .17)); }
+  if (t === 'bell') { const o = new THREE.Mesh(new THREE.ConeGeometry(.34, .5, 14, 1, true), M('#e6b422', { metalness: .7, roughness: .3, side: THREE.DoubleSide })); o.castShadow = true; s.add(o); s.add(at(new THREE.Mesh(new THREE.SphereGeometry(.09, 8, 6), M('#8a6d10')), 0, -.28, 0)); }
+  if (t === 'med') { s.add(box(.55, .55, .22, '#f4f4f4')); s.add(at(box(.34, .1, .24, '#e53935'), 0, 0, 0)); s.add(at(box(.1, .34, .24, '#e53935'), 0, 0, 0)); }
+  if (t === 'tea') { const o = new THREE.Mesh(new THREE.CylinderGeometry(.24, .19, .34, 12), M('#f2e6d8')); o.castShadow = true; s.add(o); s.add(at(new THREE.Mesh(new THREE.CylinderGeometry(.2, .2, .02, 12), M('#7b3f1d')), 0, .16, 0)); }
+  if (t === 'car') { s.add(box(.9, .28, .5, '#e53935')); s.add(at(box(.5, .22, .4, '#263238'), 0, .22, 0)); [-.28, .28].forEach(x => [-.22, .22].forEach(z => { const w = new THREE.Mesh(new THREE.CylinderGeometry(.11, .11, .1, 10), M('#111')); w.rotation.x = Math.PI / 2; at(w, x, -.12, z * 1.2); s.add(w); })); }
+  if (t === 'sword') { const sw = new THREE.Group(); sw.add(box(.1, .9, .04, '#e4ecf4', { metalness: .8, roughness: .2 })); sw.add(at(box(.34, .07, .08, '#c9a227'), 0, -.42, 0)); sw.add(at(box(.07, .22, .07, '#4b2e1a'), 0, -.56, 0)); sw.rotation.z = .6; s.add(sw); }
+  if (t === 'bath') { const tub = new THREE.Mesh(new THREE.CylinderGeometry(.5, .4, .36, 18), M('#f3f3f3')); tub.castShadow = true; s.add(tub); s.add(at(new THREE.Mesh(new THREE.CylinderGeometry(.43, .43, .02, 18), new THREE.MeshStandardMaterial({ color: 0x4fb3ff, roughness: .1 })), 0, .15, 0)); [0, 1, 2].forEach(i => s.add(at(new THREE.Mesh(new THREE.SphereGeometry(.09, 6, 5), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .6 })), (i - 1) * .18, .45 + i * .1, 0))); }
+  s.scale.setScalar(1.35);
+  g.add(glow(col, 2.4, .5));
+  g.userData.s = s; return g;
+}
+
+// ---- animals ----
+function mkAnimal(type) {
+  const root = new THREE.Group(), m = new THREE.Group(); root.add(m);
+  const bear = type === 'bear', body = bear ? '#4a2f20' : '#c89b52', legs = [];
+  m.add(at(box(bear ? 1.1 : .7, bear ? .95 : .65, bear ? 1.7 : 1.5, body), 0, 1.0, 0));
+  m.add(at(box(bear ? .62 : .42, bear ? .55 : .42, bear ? .6 : .46, body), 0, bear ? 1.3 : 1.2, bear ? -1.1 : -1.0));
+  if (bear) { m.add(at(box(.3, .25, .3, '#7a5a40'), 0, 1.2, -1.5)); [-.22, .22].forEach(x => m.add(at(box(.16, .16, .1, '#3a2418'), x, 1.65, -1.05))); }
+  else {
+    const mane = new THREE.Mesh(new THREE.SphereGeometry(.52, 12, 10), M('#7a4a1e')); mane.scale.set(1, 1, .8); at(mane, 0, 1.2, -.8); mane.castShadow = true; m.add(mane);
+    const tail = box(.08, .08, .9, body); at(tail, 0, 1.15, .95); tail.rotation.x = -.5; m.add(tail); m.add(at(new THREE.Mesh(new THREE.SphereGeometry(.13, 8, 6), M('#5a3414')), 0, 1.45, 1.35));
+  }
+  [-1, 1].forEach(sx => m.add(at(box(.09, .09, .06, '#ff2a2a', { emissive: new THREE.Color('#ff0000'), emissiveIntensity: 1 }), sx * .14, bear ? 1.38 : 1.28, bear ? -1.42 : -1.24)));
+  [[-1, -.55], [1, -.55], [-1, .55], [1, .55]].forEach(([sx, sz]) => {
+    const lg = new THREE.Group(); at(lg, sx * (bear ? .38 : .24), .72, sz);
+    const l = box(bear ? .32 : .2, .72, bear ? .32 : .2, body); at(l, 0, -.36, 0); lg.add(l); m.add(lg); legs.push(lg);
+  });
+  root.scale.setScalar(bear ? 1.35 : 1.15);
+  return { root, m, legs };
+}
+
+// ---- decor (pines / boulders / signs) ----
+const CELL = 4, decor = new Map();
+const matPine = M('#2f5a2c'), matTrunk = M('#5a3a22'), matBoulder = M('#756b62'), matSnow = M('#f4f8fc');
+const gCone = new THREE.ConeGeometry(1, 2, 7), gTrunk = new THREE.CylinderGeometry(.18, .24, 1, 6), gBoulder = new THREE.DodecahedronGeometry(1, 0);
+function mkDecorCell(ci) {
+  const grp = new THREE.Group(), D = ci * CELL;
+  for (let k = 0; k < 4; k++) {
+    const sd = ci * 13.7 + k * 3.1, x = (hash(sd) * 2 - 1) * 24, z = -(D + hash(sd + .3) * CELL), ax = Math.abs(x);
+    const alt = clamp(-z, 0, GOAL_D) * 5, y = hgt(x, z);
+    if (alt < 900 && ax > 6 && hash(sd + .6) < .75) {
+      const s = .8 + hash(sd + .9) * 1.1, t = new THREE.Group();
+      const tr = new THREE.Mesh(gTrunk, matTrunk); tr.scale.set(1, 1.2, 1); tr.position.y = .6; t.add(tr);
+      [0, 1].forEach(i => { const c = new THREE.Mesh(gCone, matPine); c.scale.set(1.2 - i * .4, 1.1, 1.2 - i * .4); c.position.y = 1.7 + i * 1.1; c.castShadow = true; t.add(c); });
+      t.scale.setScalar(s); t.position.set(x, y - .1, z); grp.add(t);
+    } else if (ax > 5 || hash(sd + .6) < .25) {
+      const s = ax > 12 ? .8 + hash(sd + .9) * 2 : .35 + hash(sd + .9) * .8, b = new THREE.Mesh(gBoulder, matBoulder);
+      b.scale.set(s * 1.2, s * .9, s); b.position.set(x, y + s * .3, z); b.rotation.set(hash(sd + 1) * 3, hash(sd + 2) * 3, 0); b.castShadow = b.receiveShadow = true; grp.add(b);
+      if (alt > 1300) { const c = new THREE.Mesh(gBoulder, matSnow); c.scale.set(s * 1.0, s * .45, s * .85); c.position.set(x, y + s * .75, z); grp.add(c); }
+    }
+  }
+  if (ci % 5 === 0 && ci > 0) {
+    const z = -D, x = -9.2, y = hgt(x, z), post = box(.14, 2.2, .14, '#5a3a22'); post.position.set(x, y + 1.1, z); grp.add(post);
+    const lb = label(Math.round(D * 5) + 'm', '#ffe9b0'); lb.position.set(x, y + 2.3, z + .1); grp.add(lb);
+  }
+  return grp;
+}
+function updateDecor(D) {
+  const c0 = Math.floor(D / CELL) - 8, c1 = Math.floor(D / CELL) + 30, maxC = Math.floor(GOAL_D / CELL);
+  for (let ci = Math.max(0, c0); ci <= Math.min(c1, maxC); ci++) if (!decor.has(ci)) { const g = mkDecorCell(ci); scene.add(g); decor.set(ci, g); }
+  for (const [ci, g] of decor) if (ci < c0 || ci > c1) { scene.remove(g); decor.delete(ci); }
+}
+
+// ---- summit ----
+(() => {
+  const z = -GOAL_D, y = hgt(0, z), g = new THREE.Group();
+  g.add(at(box(.14, 6, .14, '#e9edf2'), 0, 3, 0));
+  const flag = box(2.2, 1.3, .05, '#e53935'); at(flag, 1.2, 5.2, 0); g.add(flag); g.userData.flag = flag;
+  const lb = label('3000m', '#ffffff', 'rgba(20,40,80,.9)'); lb.position.set(-2.4, 1.6, 0); lb.scale.setScalar(1.6); g.add(lb);
+  g.position.set(0, y, z); scene.add(g); summit = g;
+})();
+var summit;
+
+// ---- weather particles ----
+const RN = 1400, rainOff = new Float32Array(RN * 3), rainPos = new Float32Array(RN * 6);
+for (let i = 0; i < RN; i++) { rainOff[i * 3] = rnd(-16, 16); rainOff[i * 3 + 1] = rnd(-10, 14); rainOff[i * 3 + 2] = rnd(-24, 8); }
+const rainGeo = new THREE.BufferGeometry(); rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+const rainMat = new THREE.LineBasicMaterial({ color: 0xaec8e6, transparent: true, opacity: 0, fog: false, depthWrite: false });
+const rain = new THREE.LineSegments(rainGeo, rainMat); rain.frustumCulled = false; scene.add(rain);
+const SN = 1800, snowOff = new Float32Array(SN * 3), snowPos = new Float32Array(SN * 3);
+for (let i = 0; i < SN; i++) { snowOff[i * 3] = rnd(-16, 16); snowOff[i * 3 + 1] = rnd(-10, 14); snowOff[i * 3 + 2] = rnd(-24, 8); }
+const snowGeo = new THREE.BufferGeometry(); snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+const snowMat = new THREE.PointsMaterial({ color: 0xffffff, size: .16, transparent: true, opacity: 0, depthWrite: false, fog: false });
+const snowP = new THREE.Points(snowGeo, snowMat); snowP.frustumCulled = false; scene.add(snowP);
+
+// ---- hazards: rocks, warnings, avalanche ----
+const warnMat = new THREE.MeshBasicMaterial({ color: 0xffe600, transparent: true, opacity: .4, depthWrite: false, depthTest: false, side: THREE.DoubleSide });
+const avWarn = new THREE.Mesh(new THREE.BoxGeometry(1, 5, 1), new THREE.MeshBasicMaterial({ color: 0xff2a2a, transparent: true, opacity: .2, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+avWarn.visible = false; scene.add(avWarn);
+const avWave = new THREE.Group(), avBody = new THREE.Mesh(new THREE.BoxGeometry(1, 3.2, 7), M('#fbfdff', { roughness: 1 }));
+avBody.castShadow = true; avWave.add(avBody);
+const avN = 500, avPts = new Float32Array(avN * 3);
+for (let i = 0; i < avN; i++) { avPts[i * 3] = rnd(-.5, .5); avPts[i * 3 + 1] = rnd(0, 6); avPts[i * 3 + 2] = rnd(-5, 5); }
+const avGeo = new THREE.BufferGeometry(); avGeo.setAttribute('position', new THREE.BufferAttribute(avPts, 3));
+const avCloud = new THREE.Points(avGeo, new THREE.PointsMaterial({ color: 0xffffff, size: .55, transparent: true, opacity: .8, depthWrite: false })); avCloud.frustumCulled = false; avWave.add(avCloud);
+avWave.visible = false; scene.add(avWave);
+
+// ---- particle pool ----
+const partPool = []; for (let i = 0; i < 90; i++) { const m = new THREE.Mesh(new THREE.BoxGeometry(.14, .14, .14), new THREE.MeshBasicMaterial({ color: 0xffffff })); m.visible = false; scene.add(m); partPool.push(m); }
+const ringM = new THREE.Mesh(new THREE.RingGeometry(.96, 1, 48), new THREE.MeshBasicMaterial({ color: 0x9fd3ff, transparent: true, side: THREE.DoubleSide, depthWrite: false })); ringM.visible = false; scene.add(ringM);
+
+// ---- entity sync ----
+const stores = { huts: new Map(), items: new Map(), rocks: new Map(), warns: new Map(), animals: new Map() };
+function sync(list, store, make, upd) {
+  const seen = new Set(list);
+  for (const [e, o] of store) if (!seen.has(e)) { scene.remove(o); if (o.userData.own) o.userData.own.dispose(); store.delete(e); }
+  for (const e of list) { let o = store.get(e); if (!o) { o = make(e); scene.add(o); store.set(e, o); } upd(e, o); }
+}
+
+// ---- colours by weather / altitude ----
+const cTopClear = new THREE.Color('#4a86d8'), cTopHigh = new THREE.Color('#1c3a80'), cTopRain = new THREE.Color('#4b5563'), cTopSnow = new THREE.Color('#aeb9c6');
+const cBotClear = new THREE.Color('#bdd9f3'), cBotRain = new THREE.Color('#7b8591'), cBotSnow = new THREE.Color('#e6ebf2');
+const tTop = new THREE.Color(), tBot = new THREE.Color();
+const camTarget = new THREE.Vector3(), camLook = new THREE.Vector3(), fwd = new THREE.Vector3(0, SLOPE, -1).normalize(), nrm = new THREE.Vector3(0, 1, SLOPE).normalize();
+let t3 = 0, camInit = false, shown = null;
+
+function render3d(dt) {
+  t3 += dt;
+  const a = alt(), rI = wx.rain, sI = wx.snow;
+  const px3 = wx3(p.x), pz3 = wz3(p.y), py3 = hgt(px3, pz3);
+  updateTerrain(pz3); updateDecor(-pz3);
+  summit.userData.flag.rotation.y = Math.sin(t3 * 3) * .25;
+
+  // sky / fog / light
+  tTop.copy(cTopClear).lerp(cTopHigh, clamp(a / 3000, 0, 1)).lerp(cTopRain, rI).lerp(cTopSnow, sI);
+  tBot.copy(cBotClear).lerp(cBotRain, rI).lerp(cBotSnow, sI);
+  skyMat.uniforms.top.value.copy(tTop); skyMat.uniforms.bot.value.copy(tBot);
+  scene.fog.color.copy(tBot); scene.fog.density = .012 + .012 * rI + .028 * sI;
+  hemi.color.copy(tBot); hemi.intensity = lerp(1.05, .6, Math.max(rI, sI * .6)) + flash * 9;
+  sun.intensity = Math.max(.15, 1.7 * (1 - .8 * rI - .6 * sI)) + flash * 6;
+  sun.position.set(px3 + 26, py3 + 42, pz3 + 6); sun.target.position.set(px3, py3, pz3 - 4);
+
+  // player
+  const L = down('ArrowLeft', 'a', 'A'), R = down('ArrowRight', 'd', 'D'), Up = down('ArrowUp', 'w', 'W'), Dn = down('ArrowDown', 's', 'S');
+  const vx = (R ? 1 : 0) - (L ? 1 : 0), playing = state === 'play' && !paused;
+  const c = climber, driving = p.car > 0;
+  c.root.position.set(px3, py3, pz3); c.root.rotation.set(TILT * .85, 0, p.slip > 0 ? Math.sin(t3 * 30) * .3 : 0);
+  c.body.rotation.y = lerp(c.body.rotation.y, -vx * .55, Math.min(1, dt * 10));
+  const moving = playing && p.slip <= 0 && ((Up && !p.exh) || vx || Dn);
+  c.ph += dt * (moving ? (Up ? 9 : 6) : 0);
+  const sw = Math.sin(c.ph);
+  c.legL.rotation.x = sw * .7; c.legR.rotation.x = -sw * .7;
+  const reach = p.slip > 0 ? -2.9 : -2.3;
+  c.armL.rotation.x = reach + (moving ? -sw * .5 : Math.sin(t3 * 2) * .05); c.armR.rotation.x = reach + (moving ? sw * .5 : 0);
+  if (p.sword > 0) { c.armR.rotation.x = p.swingAnim > 0 ? -1.2 - (1 - p.swingAnim / .18) * 2 : -.6; }
+  c.sword.visible = p.sword > 0;
+  c.jacket.emissive.setHex(p.hurt > 0 ? 0xff3333 : 0); c.jacket.emissiveIntensity = .8;
+  c.root.visible = !driving && !(p.inv > 0 && Math.floor(t3 * 20) % 2);
+  car.visible = driving;
+  if (driving) { car.position.set(px3, py3 + .05, pz3); car.rotation.set(TILT, -vx * .25, 0); car.userData.wheels.forEach(w => w.rotation.x -= dt * 20); }
+
+  // huts
+  sync(huts, stores.huts, () => mkHut(), (h, o) => {
+    const z0 = wz3(h.y), x = wx3(h.x); o.position.set(x, hgt(x, z0) + .02, z0); o.rotation.x = TILT;
+    const u = o.userData, f = 1 + Math.sin(t3 * 17 + h.x) * .12; u.fire.scale.set(f, 1 + Math.sin(t3 * 23) * .2, f); u.light.intensity = 2 + Math.sin(t3 * 13 + h.y) * .5;
+  });
+  // items
+  sync(items, stores.items, i => mkItem(i.t), (i, o) => {
+    const x = wx3(i.x), z = wz3(i.y); o.position.set(x, hgt(x, z) + 1.0 + Math.sin(t3 * 2.5 + i.x) * .15, z); o.userData.s.rotation.y = t3 * 2;
+  });
+  // rocks
+  sync(rocks, stores.rocks, r => {
+    const g = new THREE.IcosahedronGeometry(1, 1), pp = g.attributes.position;
+    for (let k = 0; k < pp.count; k++) { const s = .8 + hash(k * 3.7 + r.r) * .4; pp.setXYZ(k, pp.getX(k) * s, pp.getY(k) * s, pp.getZ(k) * s); }
+    g.computeVertexNormals();
+    const m = new THREE.Mesh(g, M('#6b625a', { flatShading: true })); m.castShadow = true; m.userData.own = g; m.scale.setScalar(r.r / 12); return m;
+  }, (r, o) => {
+    const x = wx3(r.x), z = wz3(r.y), rad = r.r / 12; o.position.set(x, hgt(x, z) + rad * .8, z); o.rotation.x -= dt * r.vy / 8; o.rotation.z += dt * .7;
+  });
+  // rock warnings (lane strips)
+  sync(rockWarns, stores.warns, () => { const m = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 34), warnMat); m.renderOrder = 5; return m; }, (w, o) => {
+    const x = wx3(w.x), zc = pz3 - 14; o.position.set(x, hgt(x, zc) + .3, zc); o.rotation.set(-Math.PI / 2 + TILT, 0, 0); o.visible = Math.floor(w.t * 14) % 2 === 0;
+  });
+  // animals
+  sync(animals, stores.animals, an => { const o = mkAnimal(an.type); o.root.userData.rig = o; return o.root; }, (an, o) => {
+    const x = wx3(an.x), z = wz3(an.y), rig = o.userData.rig, dx = wx3(p.x) - x, dz = pz3 - z;
+    const fleeing = an.state === 'flee' || p.inHut || an.life <= 0, away = x < 0 ? -1 : 1;
+    const yaw = fleeing ? Math.atan2(-away, 0) : Math.atan2(-dx, -dz);
+    o.position.set(x, hgt(x, z), z); o.rotation.set(TILT * .8, yaw, 0);
+    const spd = an.type === 'bear' ? 7 : 12; rig.legs.forEach((l, i) => l.rotation.x = Math.sin(t3 * spd + (i % 2) * Math.PI) * .6);
+    rig.m.position.y = Math.abs(Math.sin(t3 * spd)) * .06;
+  });
+
+  // avalanche
+  if (avalanche) {
+    const av = avalanche, xa = wx3(av.x0), xb = wx3(av.x1);
+    if (av.t < 3.9) {
+      avWarn.visible = true; avWave.visible = false;
+      avWarn.scale.set(xb - xa, 1, 60); avWarn.position.set((xa + xb) / 2, hgt((xa + xb) / 2, pz3 - 20) + 2.5, pz3 - 20);
+      avWarn.rotation.x = TILT; avWarn.material.opacity = .12 + .12 * Math.abs(Math.sin(av.t * 6));
+    } else {
+      avWarn.visible = false; avWave.visible = true;
+      if (av.refZ === undefined) av.refZ = pz3;
+      const k = clamp((av.t - 3.9) / .75, 0, 1.3), z = av.refZ - 60 + k * 70, xc = (xa + xb) / 2;
+      avBody.scale.set(xb - xa, 1, 1); avWave.position.set(xc, hgt(xc, z) + 1.2, z); avWave.rotation.x = TILT;
+      avCloud.scale.set(xb - xa, 1, 1); avCloud.position.y = 0;
+    }
+  } else { avWarn.visible = false; avWave.visible = false; }
+
+  // particles
+  let pi = 0; ringM.visible = false;
+  parts.forEach(q => {
+    const x = wx3(q.x), z = wz3(q.y);
+    if (q.ring) { const r = (1 - q.t / .6) * 14; ringM.visible = true; ringM.position.set(x, hgt(x, z) + .5, z); ringM.rotation.set(-Math.PI / 2 + TILT, 0, 0); ringM.scale.set(r, r, 1); ringM.material.opacity = q.t / .6; return; }
+    if (pi >= partPool.length) return; const m = partPool[pi++];
+    m.visible = true; m.position.set(x, hgt(x, z) + 1 + q.t * 1.5, z); m.material.color.set(q.c);
+  });
+  for (; pi < partPool.length; pi++) partPool[pi].visible = false;
+
+  // rain / snow
+  rainMat.opacity = rI * .55; rain.visible = rI > .02; snowMat.opacity = sI * .95; snowP.visible = sI > .02;
+  const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z;
+  if (rain.visible) for (let i = 0; i < RN; i++) {
+    let y = rainOff[i * 3 + 1] - 32 * dt; if (y < -10) y = 14; rainOff[i * 3 + 1] = y;
+    const X = cx + rainOff[i * 3], Z = cz + rainOff[i * 3 + 2], j = i * 6;
+    rainPos[j] = X; rainPos[j + 1] = cy + y; rainPos[j + 2] = Z; rainPos[j + 3] = X + .12; rainPos[j + 4] = cy + y + .9; rainPos[j + 5] = Z + .05;
+  }
+  if (rain.visible) rainGeo.attributes.position.needsUpdate = true;
+  if (snowP.visible) {
+    for (let i = 0; i < SN; i++) {
+      let y = snowOff[i * 3 + 1] - 2.4 * dt; if (y < -10) y = 14; snowOff[i * 3 + 1] = y; snowOff[i * 3] += Math.sin(t3 + i) * .5 * dt;
+      snowPos[i * 3] = cx + snowOff[i * 3]; snowPos[i * 3 + 1] = cy + y; snowPos[i * 3 + 2] = cz + snowOff[i * 3 + 2];
+    }
+    snowGeo.attributes.position.needsUpdate = true;
+  }
+
+  // camera
+  if (state === 'title') {
+    const ang = t3 * .25;
+    camTarget.set(px3 + Math.sin(ang) * 8, py3 + 3.2, pz3 + Math.cos(ang) * 8); camLook.set(px3, py3 + 2, pz3 - 3);
+  } else {
+    camTarget.set(px3 * .85, 0, pz3).addScaledVector(fwd, -9).addScaledVector(nrm, 3.4); camTarget.y += py3 * 1; camTarget.x += 0;
+    camTarget.set(px3 * .85, py3, pz3).addScaledVector(fwd, -9).addScaledVector(nrm, 3.4);
+    camLook.set(px3 * .92, py3, pz3).addScaledVector(fwd, 7).addScaledVector(nrm, 1.1);
+  }
+  if (!camInit) { camera.position.copy(camTarget); camInit = true; }
+  camera.position.lerp(camTarget, 1 - Math.exp(-6 * dt));
+  camera.position.y = Math.max(camera.position.y, hgt(camera.position.x, camera.position.z) + 1.3);
+  const sh = state === 'play' ? shake * .5 : 0;
+  camera.position.x += rnd(-sh, sh); camera.position.y += rnd(-sh, sh);
+  sky.position.copy(camera.position);
+  camera.lookAt(camLook);
+  renderer.render(scene, camera);
+  hud();
+}
+
+// ================= HUD / overlay =================
+const msgEls = [...$('msgs').children];
+let lastShown = '';
+function overlayFor() {
+  if (state === shown) return; shown = state;
+  const ov = $('overlay'), card = $('card');
+  ov.hidden = state === 'play';
+  if (state === 'title') card.innerHTML = '<h1>🏔 登山 3000m</h1><p>←→ 移動　↑ 登る　↓ 降りる　Space ベル　P 一時停止　M 消音<br>(スマホは画面のボタン)</p><p class="hot">落石・雪崩・大雨・大雪・滑落・クマ・ライオンに注意</p><p>山小屋の中は安全。体力・スタミナ・体温を管理しよう。<br>雪崩は赤いゾーンの外へ。猛獣はベルか剣で撃退できる。</p><p>🍙スタミナ　🩹体力　☕体温　🔔ベル　🚗車(8秒無敵)　⚔剣(25秒)　🛁お風呂(全快)</p><button id="go">スタート</button>';
+  if (state === 'over') card.innerHTML = `<h1>遭難…</h1><p class="hot">原因: ${cause || '不明'}</p><p>到達高度: ${Math.floor(alt())} m / 3000 m</p><p>経過時間: ${Math.floor(time)} 秒</p><button id="go">もう一度</button>`;
+  if (state === 'win') card.innerHTML = `<h1>🏔 登頂成功！</h1><p>タイム: ${Math.floor(time / 60)}分${Math.floor(time % 60)}秒</p><p>残り体力: ${Math.round(p.hp)}</p><p>ベスト残り体力: ${best}</p><button id="go">もう一度</button>`;
+  const go = $('go'); if (go) go.onclick = () => { initAudio(); start(); };
+}
+function hud() {
+  overlayFor();
+  $('b-hp').style.width = p.hp + '%'; $('b-st').style.width = p.stamina + '%'; $('b-wm').style.width = p.warmth + '%';
+  $('t-st').textContent = p.exh ? 'スタミナ(疲労)' : 'スタミナ'; $('b-st').style.background = p.exh ? '#ff7043' : '';
+  $('alt').textContent = Math.floor(alt()) + ' m';
+  $('clock').textContent = `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}`;
+  $('prog').style.height = clamp(p.y / GOAL_Y, 0, 1) * 100 + '%';
+  $('c-wx').textContent = wx.target === 'rain' ? '☔ 雨' : wx.target === 'snow' ? '❄ 雪' : '☀ 晴れ';
+  $('c-bell').textContent = '🔔 × ' + p.bells;
+  $('c-car').textContent = p.car > 0 ? `🚗 ${p.car.toFixed(1)}s` : '';
+  $('c-sword').textContent = p.sword > 0 ? `⚔ ${Math.ceil(p.sword)}s` : '';
+  $('hutnote').style.display = p.inHut && state === 'play' ? 'block' : 'none';
+  msgEls.forEach((el, i) => { const m = msgs[i]; el.textContent = m ? m.text : ''; if (m) { el.style.color = m.color; el.style.opacity = Math.min(1, m.t); } });
+  $('fx').style.opacity = clamp(p.hurt / .3 * .8 + (p.hp < 30 ? .25 + .15 * Math.sin(t3 * 6) : 0), 0, 1);
+  $('cold').style.opacity = clamp((25 - p.warmth) / 25, 0, 1) * .6;
+}
+
+// ================= main loop =================
+start(); state = 'title';
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (state === 'play' && !paused) update(dt);
+  render3d(dt);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+window.__game = { get state() { return state; }, start, get p() { return p; }, get wx() { return wx; }, get animals() { return animals; }, set state(v) { state = v; } };
+})();
+</script>
+</body>
+</html>
